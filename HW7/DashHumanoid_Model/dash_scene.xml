@@ -1,0 +1,145 @@
+<!--
+  Dash humanoid -- HOMEWORK SCENE.
+
+  `dash_humanoid.xml` is generated from the designer's URDF and is marked
+  "do not hand-edit" (re-run the import script instead). It is also authored for
+  mjlab, which supplies actuators, ground and initial poses from Python config
+  rather than from the MJCF. So it has:
+
+      nu = 0      (no <actuator> block at all)
+      no floor, no light, no camera
+      no <keyframe>  (the default qpos=0 pose has the knees locked at their
+                      lower joint limit -- a singular configuration)
+
+  This file wraps it and adds exactly those missing pieces, so the generated
+  file stays regenerable. Load THIS file in the homework, not dash_humanoid.xml.
+
+      m = mujoco.MjModel.from_xml_path("Dash/Model/dash_scene.xml")
+
+  -------------------------------------------------------------------------
+  Things worth knowing about this robot before you design a controller
+  -------------------------------------------------------------------------
+  * 18 actuated joints: 5 per leg (hip yaw/roll/pitch, knee pitch, ankle pitch)
+    and 4 per arm (shoulder pitch/roll/yaw, elbow pitch). Plus a 6-DoF floating
+    base => nq = 25 (quaternion), nv = 24.
+
+  * THERE IS NO ANKLE ROLL JOINT, and each foot collides as a single capsule
+    running fore-aft (0.157 m long, 12.5 mm radius). One foot therefore has
+    essentially ZERO roll (lateral) authority -- it is a line contact.
+
+        double support : support polygon ~0.157 m (x) by 0.395 m (y). Roomy.
+                         Balancing here is very doable.
+        single support : a line. Lateral balance CANNOT come from the ankle;
+                         it has to come from where you put the next foot.
+
+    That is not a modelling defect to work around -- it is the reason walking
+    on this robot is about foot placement.
+
+  * `stance` keyframe below is a crouched pose (knee = 0.5 rad) with both feet
+    flat on the ground and the COM comfortably inside the support polygon.
+    Use it, not qpos = 0: at qpos = 0 the knees sit exactly on their lower
+    limit, so the leg cannot push and the vertical COM Jacobian is singular.
+-->
+<mujoco model="dash_scene">
+  <include file="dash_humanoid.xml"/>
+
+  <!-- implicitfast is markedly more stable than the default explicit Euler for
+       a contact-rich floating-base robot at this timestep. -->
+  <option timestep="0.002" integrator="implicitfast" iterations="50" ls_iterations="20">
+    <flag eulerdamp="disable"/>
+  </option>
+
+  <statistic center="0 0 0.6" extent="1.6"/>
+
+  <!-- NOTE (rotor inertia / damping):
+       The generated model leaves every joint at armature = 0, damping = 0,
+       because mjlab injects actuator and rotor properties from Python config.
+       Real geared joints have reflected rotor inertia; without it a stiff PD on
+       a light distal link (the foot is 0.34 kg) is numerically nasty at 2 ms.
+
+       These CANNOT be added here: the `dash` default class is already defined
+       in the included file and MuJoCo rejects a repeated class name. Set them
+       on the compiled model instead -- see `dash_common.py::configure_model`:
+
+           m.dof_armature[6:]     = 0.02
+           m.dof_damping[6:]      = 0.40
+           m.dof_frictionloss[6:] = 0.10
+
+       (index 6: onward skips the 6 floating-base DoFs, which must stay free.) -->
+
+  <visual>
+    <headlight diffuse="0.6 0.6 0.6" ambient="0.3 0.3 0.3" specular="0 0 0"/>
+    <rgba haze="0.15 0.25 0.35 1"/>
+    <global azimuth="140" elevation="-20" offwidth="1280" offheight="960"/>
+    <map znear="0.02"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.3 0.5 0.7" rgb2="0 0 0" width="512" height="3072"/>
+    <texture type="2d" name="groundplane" builtin="checker" mark="edge"
+             rgb1="0.2 0.3 0.4" rgb2="0.1 0.2 0.3" markrgb="0.8 0.8 0.8"
+             width="300" height="300"/>
+    <material name="groundplane" texture="groundplane" texuniform="true"
+              texrepeat="5 5" reflectance="0.1"/>
+  </asset>
+
+  <worldbody>
+    <light pos="0 0 3.5" dir="0 0 -1" directional="true"/>
+    <geom name="floor" type="plane" size="0 0 0.05" material="groundplane"
+          condim="3" friction="1.0 0.005 0.0001" contype="1" conaffinity="1"/>
+    <!-- Dash walks along +x, so a camera on the -y axis sees the SAGITTAL
+         (side) plane and a camera on the +x axis sees the FRONTAL plane. -->
+    <camera name="track" mode="trackcom" pos="0 -3.2 0.9" xyaxes="1 0 0 0 0.35 1"/>
+    <camera name="side"  mode="trackcom" pos="0 -3.2 0.9" xyaxes="1 0 0 0 0 1"/>
+    <camera name="front" mode="trackcom" pos="3.2 0 0.9"  xyaxes="0 1 0 0 0.35 1"/>
+  </worldbody>
+
+  <!-- Torque (motor) actuators. Peak torques are sized for a 40 kg biped and are
+       in line with comparable hardware (e.g. Unitree G1 at ~35 kg: hip ~88 Nm,
+       knee ~139 Nm, ankle ~50 Nm). ctrl is the joint torque in N*m (gear = 1),
+       so the controller you write outputs torques directly. Build any PD you need on top of these in Python. -->
+  <actuator>
+    <motor name="l_hip_yaw"         joint="l_hip_yaw"         gear="1" ctrllimited="true" ctrlrange="-40 40"/>
+    <motor name="l_hip_roll"        joint="l_hip_roll"        gear="1" ctrllimited="true" ctrlrange="-80 80"/>
+    <motor name="l_hip_pitch"       joint="l_hip_pitch"       gear="1" ctrllimited="true" ctrlrange="-100 100"/>
+    <motor name="l_knee_pitch"      joint="l_knee_pitch"      gear="1" ctrllimited="true" ctrlrange="-120 120"/>
+    <motor name="l_ankle_pitch"     joint="l_ankle_pitch"     gear="1" ctrllimited="true" ctrlrange="-60 60"/>
+    <motor name="l_shoulder_pitch"  joint="l_shoulder_pitch"  gear="1" ctrllimited="true" ctrlrange="-30 30"/>
+    <motor name="l_shoulder_roll"   joint="l_shoulder_roll"   gear="1" ctrllimited="true" ctrlrange="-30 30"/>
+    <motor name="l_shoulder_yaw"    joint="l_shoulder_yaw"    gear="1" ctrllimited="true" ctrlrange="-20 20"/>
+    <motor name="l_elbow_pitch"     joint="l_elbow_pitch"     gear="1" ctrllimited="true" ctrlrange="-20 20"/>
+
+    <motor name="r_hip_yaw"         joint="r_hip_yaw"         gear="1" ctrllimited="true" ctrlrange="-40 40"/>
+    <motor name="r_hip_roll"        joint="r_hip_roll"        gear="1" ctrllimited="true" ctrlrange="-80 80"/>
+    <motor name="r_hip_pitch"       joint="r_hip_pitch"       gear="1" ctrllimited="true" ctrlrange="-100 100"/>
+    <motor name="r_knee_pitch"      joint="r_knee_pitch"      gear="1" ctrllimited="true" ctrlrange="-120 120"/>
+    <motor name="r_ankle_pitch"     joint="r_ankle_pitch"     gear="1" ctrllimited="true" ctrlrange="-60 60"/>
+    <motor name="r_shoulder_pitch"  joint="r_shoulder_pitch"  gear="1" ctrllimited="true" ctrlrange="-30 30"/>
+    <motor name="r_shoulder_roll"   joint="r_shoulder_roll"   gear="1" ctrllimited="true" ctrlrange="-30 30"/>
+    <motor name="r_shoulder_yaw"    joint="r_shoulder_yaw"    gear="1" ctrllimited="true" ctrlrange="-20 20"/>
+    <motor name="r_elbow_pitch"     joint="r_elbow_pitch"     gear="1" ctrllimited="true" ctrlrange="-20 20"/>
+  </actuator>
+
+  <!-- qpos layout (25):
+         [0:3]   base position      x y z
+         [3:7]   base quaternion    w x y z
+         [7:12]  LEFT  leg          hip_yaw hip_roll hip_pitch knee_pitch ankle_pitch
+         [12:16] LEFT  arm          sh_pitch sh_roll sh_yaw elbow_pitch
+         [16:21] RIGHT leg          hip_yaw hip_roll hip_pitch knee_pitch ankle_pitch
+         [21:25] RIGHT arm          sh_pitch sh_roll sh_yaw elbow_pitch
+
+       `stance`: knee = 0.5 rad. hip_pitch and ankle_pitch are solved so that
+       (a) each foot capsule is exactly flat on z = 0, and (b) the COM sits
+       directly over the foot centre. Result: torso z = 0.6893,
+       COM = (0.0140, 0.000, 0.7027), 0.0784 m clear of BOTH toe and heel.
+
+       Getting (b) right matters: bending the knee swings the foot forward, so
+       a crouch that only enforces "foot flat" leaves the feet ~8 cm ahead of
+       the COM and the robot falls backward no matter what the controller does. -->
+  <keyframe>
+    <key name="stance"
+         qpos="0 0 0.6893  1 0 0 0
+               0 0 -0.208 0.5 -0.292   0 0 0 0
+               0 0 -0.208 0.5 -0.292   0 0 0 0"/>
+  </keyframe>
+</mujoco>
